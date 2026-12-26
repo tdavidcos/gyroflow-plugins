@@ -66,6 +66,9 @@ pub enum Params {
     Interpolation,
     FusionStartFrame,
     SaveDefault,
+    BackgroundMode,
+    BackgroundMargin,
+    BackgroundMarginFeather,
 }
 
 thread_local! {
@@ -444,7 +447,10 @@ impl GyroflowPluginBase {
                 ParameterType::Slider   { id: "VideoSpeed",             label: "Video speed",          hint: "Use this slider to change video speed or keyframe it, instead of built-in speed changes in the editor", min: 0.0001, max: 1000.0, default: 100.0 },
                 ParameterType::Checkbox { id: "DisableStretch",         label: "Disable Gyroflow's stretch", hint: "If you used Input stretch in the lens profile in Gyroflow, and you de-stretched the video separately in your editor (by setting anamorphic squeeze factor), check this to disable Gyroflow's internal stretching.", default: false },
                 ParameterType::Select   { id: "IntegrationMethod",      label: "Integration method",   hint: "IMU integration method", options: vec!["None", "Complementary", "VQF", "Simple gyro", "Simple gyro + accel", "Mahony", "Madgwick"], default: "VQF" },
-                ParameterType::Button   { id: "SaveDefault",            label: "Save as default",      hint: "Save the current smoothness, zoom limit, lens correction, horizon lock and FOV as the defaults for every newly loaded clip (lens_profiles/default.gyroflow)" },
+                ParameterType::Select   { id: "BackgroundMode",         label: "Background mode",      hint: "How to fill empty edges during stabilization", options: vec!["Solid color", "Repeat edge pixels", "Mirror edge pixels", "Margin with feather"], default: "Solid color" },
+                ParameterType::Slider   { id: "BackgroundMargin",       label: "Background margin",    hint: "Background margin (%) for 'Margin with feather' mode", min: 0.0, max: 50.0, default: 20.0 },
+                ParameterType::Slider   { id: "BackgroundMarginFeather",label: "Background feather",   hint: "Background feather (%) for 'Margin with feather' mode", min: 0.0, max: 50.0, default: 5.0 },
+                ParameterType::Button   { id: "SaveDefault",            label: "Save as default",      hint: "Save the current smoothness, zoom limit, lens correction, horizon lock, FOV and background mode as the defaults for every newly loaded clip (lens_profiles/default.gyroflow)" },
                 //ParameterType::Slider   { id: "FusionStartFrame",       label: "Fusion Start Frame",   hint: "Fusion Start Frame (from Project Settings)", min: 0.0, max: 100000.0, default: 0.0 },
             ] },
             ParameterType::Group { id: "KeyframesGroup", label: "Keyframes", opened: false, parameters: vec![
@@ -680,6 +686,10 @@ impl GyroflowPluginBaseInstance {
         let _ = params.set_enabled(Params::VideoSpeed, loaded);
         let _ = params.set_enabled(Params::DisableStretch, loaded);
         let _ = params.set_enabled(Params::IntegrationMethod, loaded);
+        let _ = params.set_enabled(Params::BackgroundMode, loaded);
+        let bg_margin_enabled = loaded && params.get_i32(Params::BackgroundMode).unwrap_or(0) == 3;
+        let _ = params.set_enabled(Params::BackgroundMargin, bg_margin_enabled);
+        let _ = params.set_enabled(Params::BackgroundMarginFeather, bg_margin_enabled);
         let _ = params.set_enabled(Params::ToggleOverview, loaded);
         let _ = params.set_enabled(Params::ReloadProject, loaded);
         let _ = params.set_enabled(Params::OutputWidth, loaded);
@@ -802,19 +812,21 @@ impl GyroflowPluginBaseInstance {
     }
     /// The parameters whose values over time `cache_keyframes` caches for the stabilization: the keyframe type of each,
     /// and the scale from the parameter's values to Gyroflow's
-    pub const KEYFRAMABLE_PARAMS: [(KeyframeType, Params, f64); 10] = [
-        (KeyframeType::Fov,                       Params::Fov,                    1.0),
-        (KeyframeType::MaxZoom,                   Params::ZoomLimit,              1.0),
-        (KeyframeType::SmoothingParamSmoothness,  Params::Smoothness,             100.0),
-        (KeyframeType::LensCorrectionStrength,    Params::LensCorrectionStrength, 100.0),
-        (KeyframeType::LockHorizonAmount,         Params::HorizonLockAmount,      1.0),
-        (KeyframeType::LockHorizonRoll,           Params::HorizonLockRoll,        1.0),
-        (KeyframeType::VideoSpeed,                Params::VideoSpeed,             100.0),
-        (KeyframeType::VideoRotation,             Params::Rotation,               1.0),
-        //(KeyframeType::ZoomingCenterX,            Params::PositionX,              100.0),
-        //(KeyframeType::ZoomingCenterY,            Params::PositionY,              100.0),
-        (KeyframeType::AdditionalRotationX,       Params::AdditionalYaw,          1.0),
-        (KeyframeType::AdditionalRotationY,       Params::AdditionalPitch,        1.0),
+    pub const KEYFRAMABLE_PARAMS: [(KeyframeType, Params, f64); 12] = [
+        (KeyframeType::Fov,                       Params::Fov,                     1.0),
+        (KeyframeType::MaxZoom,                   Params::ZoomLimit,               1.0),
+        (KeyframeType::SmoothingParamSmoothness,  Params::Smoothness,              100.0),
+        (KeyframeType::LensCorrectionStrength,    Params::LensCorrectionStrength,  100.0),
+        (KeyframeType::LockHorizonAmount,         Params::HorizonLockAmount,       1.0),
+        (KeyframeType::LockHorizonRoll,           Params::HorizonLockRoll,         1.0),
+        (KeyframeType::VideoSpeed,                Params::VideoSpeed,              100.0),
+        (KeyframeType::VideoRotation,             Params::Rotation,                1.0),
+        //(KeyframeType::ZoomingCenterX,            Params::PositionX,               100.0),
+        //(KeyframeType::ZoomingCenterY,            Params::PositionY,               100.0),
+        (KeyframeType::AdditionalRotationX,       Params::AdditionalYaw,           1.0),
+        (KeyframeType::AdditionalRotationY,       Params::AdditionalPitch,         1.0),
+        (KeyframeType::BackgroundMargin,          Params::BackgroundMargin,        100.0),
+        (KeyframeType::BackgroundFeather,         Params::BackgroundMarginFeather, 100.0),
     ];
     pub fn cache_keyframes(&mut self, params: &dyn GyroflowPluginParams, use_gyroflows_keyframes: bool, num_frames: usize, fps: f64) {
         let mut mgr = KeyframeManager::new();
@@ -896,6 +908,21 @@ impl GyroflowPluginBaseInstance {
                     v.invalidate_blocking_smoothing();
                     v.invalidate_blocking_zooming();
                 }
+                Params::BackgroundMode => {
+                    if let Ok(bm) = params.get_i32(Params::BackgroundMode) {
+                        v.set_background_mode(bm);
+                    }
+                }
+                Params::BackgroundMargin => {
+                    if let Ok(m) = params.get_f64(Params::BackgroundMargin) {
+                        v.set_background_margin(m / 100.0);
+                    }
+                }
+                Params::BackgroundMarginFeather => {
+                    if let Ok(f) = params.get_f64(Params::BackgroundMarginFeather) {
+                        v.set_background_margin_feather(f / 100.0);
+                    }
+                }
                 Params::Smoothness | Params::ZoomLimit | Params::HorizonLockAmount | Params::HorizonLockRoll |
                 Params::AdditionalPitch | Params::AdditionalYaw | Params::RecalculateKeyframes => {
                     v.invalidate_blocking_smoothing();
@@ -935,6 +962,7 @@ impl GyroflowPluginBaseInstance {
             Params::Fov | Params::Smoothness | Params::ZoomLimit | Params::LensCorrectionStrength |
             Params::HorizonLockAmount | Params::HorizonLockRoll | Params::AdditionalPitch | Params::AdditionalYaw |
             Params::Rotation | Params::InputRotation | Params::VideoSpeed | Params::IntegrationMethod |
+            Params::BackgroundMode | Params::BackgroundMargin | Params::BackgroundMarginFeather |
             Params::UseGyroflowsKeyframes | Params::RecalculateKeyframes |
             Params::OutputWidth | Params::OutputHeight | Params::OutputSizeSwap | Params::OutputSizeToTimeline |
             Params::ToggleOverview | Params::DontDrawOutside | Params::Interpolation)
@@ -993,6 +1021,15 @@ impl GyroflowPluginBaseInstance {
                 gyro.apply_transforms();
             }
         }
+        if let Ok(bm) = params.get_i32(Params::BackgroundMode) {
+            stab.set_background_mode(bm);
+        }
+        if let Ok(m) = params.get_f64(Params::BackgroundMargin) {
+            stab.set_background_margin(m / 100.0);
+        }
+        if let Ok(f) = params.get_f64(Params::BackgroundMarginFeather) {
+            stab.set_background_margin_feather(f / 100.0);
+        }
 
         if recompute {
             stab.invalidate_smoothing();
@@ -1027,11 +1064,12 @@ impl GyroflowPluginBaseInstance {
         let aspect = |s: (usize, usize)| s.0 as f64 / s.1.max(1) as f64;
         let output_size = size.0.max(size.1) < 320 || size.0 == 0 || size.1 == 0 || (aspect(gf_params.output_size) / aspect(size) - 1.0).abs() <= 0.01;
         let overview = gf_params.fov_overview == params.get_bool(Params::ToggleOverview).unwrap_or_default();
+        let background_mode = params.get_i32(Params::BackgroundMode).map_or(true, |x| gf_params.background_mode as i32 == x);
         drop(gf_params);
         let integration = params.get_i32(Params::IntegrationMethod).map_or(true, |x| stab.gyro.read().integration_method == x as usize);
         let interpolation = stab.stabilization.read().interpolation as u32 == Self::interpolation(params) as u32;
 
-        keyframes && output_size && overview && integration && interpolation
+        keyframes && output_size && overview && background_mode && integration && interpolation
     }
 
     /// Gives the instance a stabilization of its own, under a new instance id, to change from now on. It shared it with
@@ -1244,6 +1282,9 @@ impl GyroflowPluginBaseInstance {
                     params.set_f64(Params::AdditionalYaw,          gf_params.additional_rotation.0)?;
                     params.set_f64(Params::AdditionalPitch,        gf_params.additional_rotation.1)?;
                     params.set_i32(Params::IntegrationMethod,      stab.gyro.read().integration_method as i32)?;
+                    params.set_i32(Params::BackgroundMode,         gf_params.background_mode as i32)?;
+                    params.set_f64(Params::BackgroundMargin,       gf_params.background_margin * 100.0)?;
+                    params.set_f64(Params::BackgroundMarginFeather,gf_params.background_margin_feather * 100.0)?;
 
                     params.set_i32(Params::Interpolation, match stab.stabilization.read().interpolation {
                         gyroflow_core::stabilization::Interpolation::Lanczos4      => 0,
@@ -1285,6 +1326,8 @@ impl GyroflowPluginBaseInstance {
                                     //KeyframeType::ZoomingCenterY           => { set_keys!(Params::PositionY,              100.0); },
                                     KeyframeType::AdditionalRotationX      => { set_keys!(Params::AdditionalYaw,          1.0); },
                                     KeyframeType::AdditionalRotationY      => { set_keys!(Params::AdditionalPitch,        1.0); },
+                                    KeyframeType::BackgroundMargin         => { set_keys!(Params::BackgroundMargin,        100.0); },
+                                    KeyframeType::BackgroundFeather        => { set_keys!(Params::BackgroundMarginFeather, 100.0); },
                                     _ => { }
                                 }
                             }
@@ -1492,7 +1535,18 @@ impl GyroflowPluginBaseInstance {
                         }
                     }
                 }
-                let preset = serde_json::json!({ "title": "Plugin default", "version": 4, "videofile": "", "stabilization": stabilization });
+                let bg_mode    = params.get_i32(Params::BackgroundMode).unwrap_or(0);
+                let bg_margin  = (params.get_f64(Params::BackgroundMargin).unwrap_or(20.0) / 100.0).clamp(0.0, 0.5);
+                let bg_feather = (params.get_f64(Params::BackgroundMarginFeather).unwrap_or(5.0) / 100.0).clamp(0.0, 0.5);
+                let preset = serde_json::json!({
+                    "title": "Plugin default",
+                    "version": 4,
+                    "videofile": "",
+                    "background_mode": bg_mode,
+                    "background_margin": bg_margin,
+                    "background_margin_feather": bg_feather,
+                    "stabilization": stabilization
+                });
                 // The preset the core applies to every newly loaded video (see `StabilizationManager::load_video_file`)
                 let dir = gyroflow_core::settings::data_dir().join("lens_profiles");
                 std::fs::create_dir_all(&dir)?;
@@ -1598,8 +1652,14 @@ impl GyroflowPluginBaseInstance {
                 //Params::PositionX | Params::PositionY |
                 Params::AdditionalPitch | Params::AdditionalYaw |
                 Params::Rotation | Params::InputRotation | Params::VideoSpeed | Params::IntegrationMethod |
+                Params::BackgroundMode | Params::BackgroundMargin | Params::BackgroundMarginFeather |
                 Params::UseGyroflowsKeyframes | Params::RecalculateKeyframes => {
 
+                    if param == Params::BackgroundMode {
+                        let margin_enabled = params.get_i32(Params::BackgroundMode).unwrap_or(0) == 3;
+                        let _ = params.set_enabled(Params::BackgroundMargin, margin_enabled);
+                        let _ = params.set_enabled(Params::BackgroundMarginFeather, margin_enabled);
+                    }
                     params.set_string(Params::Status, "Calculating...")?;
                     let use_gyroflows_keyframes = params.get_bool(Params::UseGyroflowsKeyframes).unwrap_or_default();
                     self.cache_keyframes(params, use_gyroflows_keyframes, self.num_frames, self.fps.max(1.0));
@@ -2027,5 +2087,38 @@ mod tests {
         assert!(!original.matches_scaled(&Footage { size: (1440, 1080), ..original }));
         assert!(!original.matches_scaled(&Footage { size: (1920, 1080), fps: 30.0, ..original }));
         assert!(!original.matches_scaled(&Footage { size: (1920, 1080), duration_ms: 12_000.0, ..original }));
+    }
+
+    #[test]
+    fn background_mode_updates_and_forks_shared_stabilization() {
+        let cache = cache();
+        let mut params_a = params();
+        params_a.i32s.insert(Params::BackgroundMode, 0);
+        params_a.f64s.insert(Params::BackgroundMargin, 20.0);
+        params_a.f64s.insert(Params::BackgroundMarginFeather, 5.0);
+        let (_, shared) = loaded(&mut params_a, &cache, false);
+        assert_eq!(shared.params.read().background_mode as i32, 0);
+
+        let mut params_b = params_a.clone();
+        let mut b = GyroflowPluginBaseInstance::default();
+        b.stab_manager(&mut params_b, &cache, (1920, 1080), false).unwrap();
+        params_b.i32s.insert(Params::BackgroundMode, 2); // Mirror edge pixels
+        b.param_changed(&mut params_b, &cache, Params::BackgroundMode, true).unwrap();
+
+        assert!(b.ever_changed);
+        let stab_b = b.stab_manager(&mut params_b, &cache, (1920, 1080), false).unwrap();
+        assert!(!Arc::ptr_eq(&stab_b, &shared));
+        assert_eq!(stab_b.params.read().background_mode as i32, 2);
+        assert_eq!(shared.params.read().background_mode as i32, 0);
+
+        params_b.i32s.insert(Params::BackgroundMode, 3); // Margin with feather
+        params_b.f64s.insert(Params::BackgroundMargin, 30.0);
+        params_b.f64s.insert(Params::BackgroundMarginFeather, 10.0);
+        b.param_changed(&mut params_b, &cache, Params::BackgroundMode, true).unwrap();
+        b.param_changed(&mut params_b, &cache, Params::BackgroundMargin, true).unwrap();
+        b.param_changed(&mut params_b, &cache, Params::BackgroundMarginFeather, true).unwrap();
+        assert_eq!(stab_b.params.read().background_mode as i32, 3);
+        assert!((stab_b.params.read().background_margin - 0.30).abs() < 1e-6);
+        assert!((stab_b.params.read().background_margin_feather - 0.10).abs() < 1e-6);
     }
 }
